@@ -261,6 +261,10 @@ display:
 Session IDs follow the format `YYYYMMDD_HHMMSS_<hex>` — CLI/TUI sessions use a 6-char hex suffix (e.g. `20250305_091523_a1b2c3`), gateway sessions use an 8-char suffix (e.g. `20250305_091523_a1b2c3d4`). You can resume by ID (full or unique prefix) or by title — both work with `-c` and `-r`.
 :::
 
+## One Session on Several Surfaces
+
+The gateway owns a session, so the same conversation can be open in a classic `hermes` terminal, the TUI and Desktop at once, and a turn sent from any of them joins one history. A classic terminal shows the turns another surface sends while it is open: under a dim `── continued on Desktop ──` line (the surface the sender's app announced; `── continued elsewhere ──` when it named none) it prints that turn's prompt, its tool calls and its reply, whether the terminal sits at its prompt or is waiting for its own message to run after that turn. Turns the gateway runs for an automation (a background-process result, for example) keep their own notice line instead. A turn that was already running when the terminal attached is not shown as it finishes; resuming the session again shows it in the recap.
+
 ## Cross-Platform Handoff
 
 Use `/handoff <platform>` from a CLI session to transfer the live conversation to a messaging platform's home channel. The agent picks up exactly where the CLI left off — same session id, full role-aware transcript, tool calls and all.
@@ -1189,6 +1193,11 @@ If CLI sessions genuinely don't appear in `hermes sessions list`, the cause is
 persistence failed for that run.
 :::
 
+Routing entries idle longer than `gateway.session_store_max_age_days`
+(default `90`, `0` disables) are dropped once an hour; the transcripts stay in
+`state.db`. Headless cron and local runs each add one, so a busy install can
+lower it (for example `3`) to keep the index small.
+
 :::note Legacy JSONL transcripts
 Sessions created before state.db became canonical may have leftover
 `*.jsonl` files in `~/.hermes/sessions/`. They are no longer written or
@@ -1251,7 +1260,12 @@ session stays resumable — and the row is aged from its close, so it is only
 deleted by a *later* pass after a further full retention window. Messaging
 platform sessions (Telegram, Discord, …), TUI/desktop sessions, pinned
 sessions, and sessions with a live turn or compression in progress are
-never closed by this sweep.
+never closed by this sweep. One exception deletes rather than closes: an
+open row of a fire-driven source (`cron`, `kanban`, `subagent`, `tool`,
+`recovered`) that is untitled, holds no messages, and has been idle for at
+least 24 hours holds nothing to resume, so startup maintenance deletes it
+outright (never a `cli`, `api_server` or `acp` row, which may be a live
+process's own session between turns).
 
 **Local sessions nobody closed.** A CLI, TUI or Desktop session whose last
 viewer disappeared without closing it (a killed terminal, a dropped connection,

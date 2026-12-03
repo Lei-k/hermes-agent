@@ -1156,6 +1156,10 @@ class GatewayStartupMixin:
         except Exception:
             logger.log(level, fail_fmt, *fail_args, exc_info=True)
 
+    def _recover_process_checkpoints(self, process_registry) -> int:
+        return process_registry.recover_from_checkpoint() + self._recover_secondary_process_checkpoints(
+            process_registry)
+
     def _recover_secondary_process_checkpoints(self, process_registry) -> int:
         """Replay every SERVED secondary profile's ``processes.json`` under its own scope.
         The launch profile's file was already read by ``recover_from_checkpoint`` above."""
@@ -1169,7 +1173,7 @@ class GatewayStartupMixin:
             if Path(profile_home).resolve() == launch_home:
                 continue
             try:
-                with _profile_runtime_scope(Path(profile_home), {}):
+                with _profile_runtime_scope(Path(profile_home)):
                     recovered += process_registry.recover_from_checkpoint()
             except Exception:
                 logger.warning("Process checkpoint recovery for profile %r failed", profile_name, exc_info=True)
@@ -1187,11 +1191,12 @@ class GatewayStartupMixin:
         self.hooks.discover_and_load()
         # Recover background processes from checkpoint (crash recovery). ``_checkpoint_path`` is
         # scope-relative, so a served secondary's turn wrote ITS home's processes.json; recover each
-        # served profile's file under its scope or those processes are never re-adopted.
+        # served profile's file under its scope or those processes are never re-adopted. The pass
+        # reads every profile's checkpoint and probes each PID, so it runs in a worker thread: on
+        # the loop a slow disk held it past the liveness watchdog (#153063).
         with _log_suppressed(logging.WARNING, "Process checkpoint recovery: %s"):
-            from tools.process_registry import process_registry
-            recovered = process_registry.recover_from_checkpoint()
-            recovered += self._recover_secondary_process_checkpoints(process_registry)
+            from terminal_backends.process_registry import process_registry
+            recovered = await asyncio.to_thread(self._recover_process_checkpoints, process_registry)
             if recovered:
                 logger.info("Recovered %s background process(es) from previous run", recovered)
         # The gateway owns delegation state: replay durable completions the previous
@@ -1390,7 +1395,7 @@ class GatewayStartupMixin:
     ) -> tuple[bool, int]:
         """Bring up multiplexed secondary-profile adapters. Returns (aborted, connected_count)."""
         from gateway.run import MultiplexConfigError
-        from tools.process_registry import process_registry as _pr
+        from terminal_backends.process_registry import process_registry as _pr
         # The launch profile's durable completions replay here, not at import (#123265); the
         # secondaries' ledgers are replayed by _restore_secondary_completion_ledgers below.
         _pr.restore_completions()
@@ -1581,7 +1586,7 @@ class GatewayStartupMixin:
         # Resume recovered process watchers. Detach the batch atomically (fresh list, not clear(): a
         # concurrent append during the yield must not be lost); yield every 100 to keep the loop live.
         with _log_suppressed(logging.ERROR, "Recovered watcher setup error: %s"):
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             watchers = process_registry.pending_watchers
             process_registry.pending_watchers = []
             for i, watcher in enumerate(watchers):
@@ -1621,6 +1626,8 @@ class GatewayStartupMixin:
             self._spawn_supervised(getattr(self, method), method[1:])
         from gateway.runtime_downgrade_exit import runtime_downgrade_watcher
         self._spawn_supervised(lambda: runtime_downgrade_watcher(self), "runtime_downgrade_watcher")
+        from gateway.dependency_generation_exit import arm_dependency_generation_watcher
+        arm_dependency_generation_watcher(self)  # s6 slots: restart when idle off a superseded dependency generation
         # Scale-to-zero watcher ONLY when opted in, messaging is relay-only/absent, and a wakeUrl exists.
         try:
             if self._scale_to_zero_should_arm():
@@ -1657,7 +1664,10 @@ class GatewayStartupMixin:
                 reporter.goodbye()
             except Exception:
                 logger.debug("status report: goodbye not started", exc_info=True)
-        return await asyncio.to_thread(lever, *args)
+        accepted = await asyncio.to_thread(lever, *args)
+        if reporter is not None and not accepted:
+            reporter.awake()  # staying awake: the receiver hears so now, not after the quiet minute
+        return accepted
 
     @staticmethod
     async def _start_flush_runtime_status() -> None:
