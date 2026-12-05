@@ -10,11 +10,13 @@ import type { SettingsView } from './types'
  *  column and the global rail's Settings menu both list exactly these, under the same names. */
 export const REDESIGN_SETTINGS_SECTIONS = [
   'billing',
+  'usage',
   'config:appearance',
   'notifications',
   'keybinds',
   'gateway',
   'sessions',
+  'system',
   'about',
   'config:advanced'
 ] as const
@@ -34,11 +36,13 @@ export function redesignSettingsLabels(
 ): Record<RedesignSettingsSection, string> {
   return {
     billing: copy.accountPlan,
+    usage: t.commandCenter.sections.usage,
     'config:appearance': configSectionLabel(t, 'appearance'),
     notifications: t.settings.nav.notifications,
     keybinds: t.settings.nav.keybinds,
     gateway: copy.gateways,
     sessions: copy.sessions,
+    system: t.commandCenter.sections.system,
     about: copy.about,
     'config:advanced': configSectionLabel(t, 'advanced')
   }
@@ -139,6 +143,8 @@ const REDESIGN_LANDING_PAGES: Partial<Record<SettingsView, string>> = {
 /** Pages the redesign draws as one destination: the landing renders every subpage's content, so the
  *  rail lists none of them (related pages filed under the group, like Web access, stay). */
 const REDESIGN_SINGLE_PAGES: ReadonlySet<string> = new Set([
+  'usage',
+  'system',
   'notifications',
   'keybinds',
   'sessions',
@@ -147,8 +153,15 @@ const REDESIGN_SINGLE_PAGES: ReadonlySet<string> = new Set([
 ])
 
 /** Pages under Advanced that the redesign draws whole on every subpage (Safety,
- *  portal-safety-fields.tsx): one row and one heading, whichever subpage a link names. */
-const REDESIGN_WHOLE_PAGES: ReadonlySet<string> = new Set(['config:safety'])
+ *  portal-safety-fields.tsx): one row and one heading, whichever subpage a link names.
+ *  Providers and Tools & Keys too: their in-page tabs own the sub-views, so the route is the
+ *  destination itself, never a detail page with a breadcrumb (HADESK-387). */
+const REDESIGN_WHOLE_PAGES: ReadonlySet<string> = new Set([
+  'config:safety',
+  'providers',
+  'keys',
+  'config:advanced'
+])
 
 function withoutOwnSubpages<Link extends OverlayNavLink>(group: Link): Link {
   const children = group.children?.filter(child => !child.id.startsWith(`${group.id}:`))
