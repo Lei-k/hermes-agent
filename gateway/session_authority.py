@@ -70,8 +70,9 @@ class LiveSession:
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # Held by the FIFO claim and by compress across its summarization (which runs outside
-    # ``mutation_lock``, so admissions are not parked behind an LLM call): no turn is claimed
+    # Held by the FIFO claim and by compress across its summarization (LOCAL compress runs outside
+    # ``mutation_lock`` so admissions are not parked behind an LLM call; messaging /compress holds
+    # ``mutation_lock`` because its transcript write cannot be rolled back): no turn is claimed
     # under a compression that is still preparing its replacement transcript.
     claim_gate: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Set by ``_schedule`` while a drain is alive. The claim commits off-loop, so input admitted
@@ -1006,8 +1007,8 @@ class SessionAuthority:
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
-                'voice_turn', 'display_kind', 'title_preview', 'turn_author', 'api_text', 'model_override', 'clarify_batch',
-                'client'}
+                'voice_turn', 'voice_aside', 'display_kind', 'title_preview', 'turn_author', 'api_text', 'model_override',
+                'clarify_batch', 'client'}
                 or not isinstance(request.payload['text'], str)):
             raise AuthorityRefusal('invalid_params')
         from gateway.session_ingress_media import admit_attachments
@@ -1321,7 +1322,7 @@ class SessionAuthority:
         agent = running.get(running_key(self.runner, live.route, ref.session_id))
         return agent is not None and agent is not _AGENT_PENDING_SENTINEL
 
-    def steer_agent(self, ref, generation, text):
+    def steer_agent(self, ref, generation, text, voice=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
         event_stream.lock after check_approval_generation. Before the turn adopts its agent the
         resident one is the previous turn's cached agent, which this turn may replace, so *text* is
@@ -1336,7 +1337,8 @@ class SessionAuthority:
         if agent is not None or text is None or not adopts_owner_agent(self, ref):
             return agent, False
         latched, texts = self.pending_steers.get(ref.session_id, (None, []))
-        self.pending_steers[ref.session_id] = (generation, [*texts, text] if latched == generation else [text])
+        steer = (text, voice)  # ``voice``: the mode the client heard it said in (voice_turn_route)
+        self.pending_steers[ref.session_id] = (generation, [*texts, steer] if latched == generation else [steer])
         return None, True
 
     def adopt_agent(self, session_id, generation, agent):
@@ -1357,8 +1359,8 @@ class SessionAuthority:
                 from agent.interrupt_compat import request_hard_interrupt
                 request_hard_interrupt(agent)
             latched, steers = self.pending_steers.pop(session_id, (None, ()))
-            for text in steers if latched == generation else ():
-                agent.steer(text)
+            for text, voice in steers if latched == generation else ():
+                agent.steer(text, **({'voice': voice} if voice else {}))
 
     def check_approval_generation(self, session_id, generation):
         handle = self._handle(SessionRef(self.profile_id, session_id))

@@ -641,11 +641,6 @@ class SessionPersistenceMixin:
         self._db_replace_floor = getattr(self, "_routing_generation", 0)
         return True
 
-    def _entry_locked(self, session_key: str) -> Optional[SessionEntry]:
-        """Load the index and return the entry for *session_key*. Lock held."""
-        self._ensure_loaded_locked()
-        return self._entries.get(session_key)
-
     def _routing_scope(self) -> str:
         """Namespace for this store's gateway_routing rows: the resolved sessions_dir, so stores
         with different dirs never share entries."""
@@ -1028,6 +1023,18 @@ class SessionPersistenceMixin:
     def _snapshot_routing_locked(self) -> tuple[dict[str, Any], int]:
         """Capture immutable routing data and a monotonic generation."""
         self._reconcile_recovered_routing_locked()
+        return self._routing_data_locked(), self._next_full_snapshot_generation_locked()
+
+    def _routing_save_locked(self, *replaced: str) -> tuple[dict[str, Any], int]:
+        """Snapshot for ``_persist_routing_data`` after ``_lock`` is released, taken in the critical
+        section that mutated the index: its generation orders it after every earlier write, so a
+        delayed older rewrite is skipped and an older fast UPSERT yields to it. Each *replaced* key
+        now names another route: its revision moves on, superseding a ``_save_entry`` still running
+        for the old one. Never reads state.db (``_snapshot_routing_locked`` may): ``_ensure_loaded``
+        reconciles a fallback-only load off-lock, and until then the save reaches only the mirror.
+        Lock held."""
+        for key in replaced:
+            self._bump_key_revision_locked(key)
         return self._routing_data_locked(), self._next_full_snapshot_generation_locked()
 
     def _routing_data_locked(self) -> dict[str, Any]:
